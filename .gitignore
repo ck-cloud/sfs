@@ -1,0 +1,67 @@
+# Vivado generated project data
+.Xil/
+*.cache/
+*.runs/
+*.sim/
+*.hw/
+*.ip_user_files/
+*.jou
+*.log
+*.str
+*.pb
+*.wdb
+*.dcp
+*.bit
+*.ltx
+*.elf
+*.o
+*.d
+*.backup.*
+
+# Vivado IP: retain configuration and memory initialization; regenerate output products
+zynq_ad4000_v1.srcs/sources_1/ip/**
+!zynq_ad4000_v1.srcs/sources_1/ip/**/
+!zynq_ad4000_v1.srcs/sources_1/ip/**/*.xci
+!zynq_ad4000_v1.srcs/sources_1/ip/**/*.mif
+
+# Block-design generated output; retain BD, wrapper and handoff sources
+zynq_ad4000_v1.srcs/sources_1/bd/design_1/bxml
+zynq_ad4000_v1.srcs/sources_1/bd/design_1/sim/
+zynq_ad4000_v1.srcs/sources_1/bd/design_1/synth/
+zynq_ad4000_v1.srcs/sources_1/bd/design_1/ui/
+zynq_ad4000_v1.srcs/sources_1/bd/design_1/ip/
+zynq_ad4000_v1.srcs/sources_1/bd/design_1/ipshared/
+zynq_ad4000_v1.srcs/sources_1/xsim.dir/
+zynq_ad4000_v1.srcs/sources_1/xvlog.*
+
+# Xilinx SDK generated files; retain the UDP application and BSP configuration
+zynq_ad4000_v1.sdk/.metadata/
+zynq_ad4000_v1.sdk/RemoteSystemsTempFiles/
+zynq_ad4000_v1.sdk/webtalk/
+zynq_ad4000_v1.sdk/SDK.log
+zynq_ad4000_v1.sdk/UDP/Debug/
+zynq_ad4000_v1.sdk/UDP_bsp/**
+!zynq_ad4000_v1.sdk/UDP_bsp/.project
+!zynq_ad4000_v1.sdk/UDP_bsp/.cproject
+!zynq_ad4000_v1.sdk/UDP_bsp/system.mss
+!zynq_ad4000_v1.sdk/UDP_bsp/Makefile
+zynq_ad4000_v1.sdk/eth_udp_loop_hw_platform_0/
+zynq_ad4000_v1.sdk/*.hdf
+
+# Local assistant metadata/backups
+.workbuddy/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local captures and generated output data
+/output/
+/MATCH*.bin
+/PINGS_MATCH*.bin
+/MATCH_META_*.csv
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+*.swp
