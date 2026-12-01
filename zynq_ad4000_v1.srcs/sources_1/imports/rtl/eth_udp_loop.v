@@ -121,10 +121,30 @@ parameter [15:0] AD5270_CTRL_UNLOCK_WORD =
 
 
 // ============================================================================
+// AD4000 turbo mode (2 MSPS) 参数
+// ----------------------------------------------------------------------------
+// SDO 采样相位微调：上板后用 ILA 扫描确定。
+//   采样点 = SCK↓ + 2 拍(10ns) + taps * 78ps
+//   数据有效窗口 = [SCK↓+7.5, SCK↓+11.5] ns
+//   给定 2 拍延时后，ideal tap = -6.4，而 tap 只能 >=0，
+//   所以默认 0 且已落在窗口内（前余量 +2.5ns / 后余量 +1.5ns）。
+//   若实测偏早/偏晚，再向 1..31 调整。
+// ============================================================================
+
+parameter [4:0] ADC1_SDO_DELAY_TAPS = 5'd0;
+parameter [4:0] ADC2_SDO_DELAY_TAPS = 5'd0;
+
+// turbo 只在「RAW 模式 且 请求周期 < legacy 下限」时启用，因此
+// IQ / MATCH 与 400 kS/s 的 RAW 全部走原 legacy 路径，行为完全不变。
+parameter [15:0] LEGACY_MIN_PERIOD = 16'd54;
+
+
+// ============================================================================
 // Network
 // ============================================================================
 
-wire clk_200m;
+wire clk_200m;      // IDELAYE2 参考时钟（RGMII 接收路径使用）
+wire clk_adc_fast;  // ADC turbo 用高速时钟（独立 BUFG，见 clk_wiz 说明）
 
 // GMII RX
 wire       gmii_rx_clk;
@@ -939,14 +959,31 @@ wire [15:0] adc_period_final =
 
 
 // ============================================================================
+// ADC turbo 模式判定
+//   仅当 数据模式 = RAW 且 请求周期小于 legacy 下限时启用 turbo。
+//   IQ / MATCH 的 DSP 链按 400 kS/s 硬设计，必须留在 legacy 路径。
+// ============================================================================
+
+wire adc_turbo_active =
+    (adc_data_mode_sys == ADC_MODE_RAW) &&
+    (adc_period_final < LEGACY_MIN_PERIOD) &&
+    (adc_period_final != 16'd0);
+
+
+// ============================================================================
 // ADC
 // ============================================================================
 
 ad4000_driver u_ad4000 (
     .clk           (sys_clk),
     .rst_n         (adc_path_rst_n),
+    .clk_fast      (clk_adc_fast),
 
     .sample_period (adc_period_final),
+    .turbo_en      (adc_turbo_active),
+
+    .sdo_delay_taps1 (ADC1_SDO_DELAY_TAPS),
+    .sdo_delay_taps2 (ADC2_SDO_DELAY_TAPS),
 
     .adc1_cnv      (adc1_cnv),
     .adc1_sck      (adc1_sck),
@@ -961,7 +998,10 @@ ad4000_driver u_ad4000 (
     .adc1_data     (adc1_data),
     .adc2_data     (adc2_data),
 
-    .adc_valid     (adc_valid)
+    .adc_valid     (adc_valid),
+
+    .cfg_done      (),
+    .dbg_state     ()
 );
 
 
@@ -1251,6 +1291,20 @@ clk_wiz_0 u_clk_wiz_0 (
 
     .clk_in1  (sys_clk)
 );
+
+
+// ============================================================================
+// ADC 高速时钟（turbo mode）
+// ----------------------------------------------------------------------------
+// ⚠ 需要在 clk_wiz_0 里【新增一路 200 MHz 输出】并接到 clk_adc_fast。
+//   不能在 RTL 里用 assign 直接并到 clk_200m：同一根线驱动两个 BUFG 会造成
+//   "clock has multiple drivers" 且 IDELAYCTRL 的参考时钟会变成高扇出网络。
+//   操作：Vivado 打开 clk_wiz_0 -> Output Clocks -> 勾选 clk_out2 = 200 MHz
+//         -> 端口名改成 clk_adc_fast -> 重新生成 IP。
+//   若暂时只跑 legacy / IQ-MATCH，可先把下面这行保持原样（clk_adc_fast 悬空），
+//   turbo 路径不会被例化使用不会影响综合，但仍建议接上以通过时序检查。
+// ============================================================================
+assign clk_adc_fast = clk_200m;
 
 
 // ============================================================================

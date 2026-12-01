@@ -58,7 +58,45 @@
 **ADC 采样周期**（`5A 5A 03 01 HH LL`）
 - `HH LL` = 周期数（sys_clk = 50MHz 周期），16bit
 - 采样率 = 50MHz ÷ 周期数
-- 硬件下限钳位 52（≈961 kS/s），上限 65535（≈762 Hz）
+- 下限 25（**2.000 MSPS**，仅 RAW 模式），legacy 路径下限 54（≈926 kS/s），上限 65535（≈762 Hz）
+
+### 2.2.1 采样率双档案与 turbo mode（2 MSPS）
+
+FPGA 侧根据「数据模式 + 采样周期」自动选择 ADC 驱动路径，无需额外命令：
+
+| 数据模式 | 采样周期 | 实际采样率 | ADC 路径 | 说明 |
+|---|---|---|---|---|
+| **RAW** | 25 | **2.000 MSPS** | **turbo** | 上电自动写配置寄存器开 turbo |
+| RAW | 54 ~ 65535 | ≤926 kS/s | legacy | 与旧版行为一致 |
+| **IQ / MATCH** | **125（必须）** | 400 kS/s | legacy | NCO/FIR/MF 按 400 kS/s 硬设计 |
+
+判定条件（`eth_udp_loop.v` 的 `adc_turbo_active`）：
+`数据模式 == RAW 且 采样周期 < 54`
+
+turbo 模式下每帧时序（CNV↑ 为起点，`sys_clk`=50MHz / `clk_fast`=200MHz）：
+
+| 时刻 | 事件 | 约束 |
+|---|---|---|
+| c=0 | CNV↑ | — |
+| c=40 (200 ns) | CNV↓ | `t_QUIET1` ≥ 190 ns |
+| c=46 (230 ns) | 首 SCK↑ | CNV↓ 后 30 ns，满足 `t_EN` 10 ns |
+| c=47+2k | 第 k bit 采样 | SCK↓ 后 10 ns，窗口 [7.5, 11.5] ns |
+| c=77 (385 ns) | 末 SCK↓ | — |
+| c=100 (500 ns) | 下次 CNV↑ | `t_QUIET2` = 115 ns ≥ 60 ns |
+
+SCK = 100 MHz。**仅当 AD4000 的 VIO > 2.7 V 时合法**（`t_SCK` 下限 9.8 ns）；
+若 VIO = 1.8 V（下限 12.3 ns），需把 SCK 降到 50 MHz 并相应调整帧内拍号。
+
+> ⚠ **turbo 是流水线模式**，SDO 上读到的是**上一次**转换的结果，时间戳
+> `首采样绝对位置` 与数据相差一个 `t_CYC`（500 ns）。上位机按 ping 对齐时
+> 需注意这个固定偏移。
+
+> ⚠ **2 MSPS + 900 kHz 中心频率只有 10% 奈奎斯特余量**（上限 1000 kHz）。
+> 混叠防护完全依赖模拟前端带通：通带 880–920 kHz，混叠危险区 1080–1120 kHz，
+> 过渡带仅 160 kHz。RAW 模式不经过任何数字滤波，FPGA 侧无法补救。
+
+> ⚠ **RAW 模式不经过 DSP 链**，因此 2 MSPS 只对 RAW 有意义。
+> IQ / MATCH 的采样率必须保持 125 周期（400 kS/s）。
 
 **DSP 输入源**（`5A 5A 04 01 MM 00`）
 - `MM = 0` → 外部真实 ADC2；`MM = 1` → 内部回波仿真器
@@ -147,7 +185,7 @@
 
 2. **时间戳对齐**：`首采样绝对位置` 和 `TX 绝对位置` 由 `sonar_rx_timing` 维护，让上位机在 UDP 包乱序/丢包时仍能按 ping 重排数据。这是"FPGA 只采集、上位机做算法"架构的关键契约。
 
-3. **采样周期与 DSP 参数解耦**：改采样率（`03 01`）只影响 RAW 模式干净。IQ/MATCH 的 NCO/FIR/抽取比按 400kS/s 固定设计，非 400k 时频偏关系会偏移。
+3. **采样周期与 DSP 参数解耦**：改采样率（`03 01`）只影响 RAW 模式干净。IQ/MATCH 的 NCO/FIR/抽取比按 400kS/s 固定设计，非 400k 时频偏关系会偏移。RAW 提速到 2 MSPS 时 FPGA 自动切 turbo 路径，IQ/MATCH 保持在 400 kS/s 的 legacy 路径，两者互不影响。
 
 4. **DSP 输入源切换**（`04 01`）：运行时在上位机切换"内部回波仿真器"或"外部真实 ADC2"，无需重新综合。
 
@@ -166,5 +204,6 @@
 | `set_dsp_input_source(source)` | `5A 5A 04 01 MM 00` |
 | `set_tx_waveform(...)` | `5A 5A 05 ID HH LL`（9 条 + COMMIT） |
 
-配置项：`MODE`、`ADC_SAMPLE_PERIOD_CYCLES`、`AD5270_VALUE`、`AD5270_CTRL_MODE`、
+配置项：`MODE`、`USE_PER_MODE_ADC_PERIOD`、`RAW_ADC_PERIOD_CYCLES`、
+`ADC_SAMPLE_PERIOD_CYCLES`、`AD5270_VALUE`、`AD5270_CTRL_MODE`、
 `DSP_INPUT_SOURCE`、`TX_F_START_HZ`、`TX_F_STOP_HZ`、`TX_PULSE_US`、`TX_PRT_US`、`TX_DEAD_NS`。
