@@ -66,18 +66,32 @@ except ImportError:
 # ============================================================================
 
 def clamp_adc_sample_period_cycles(cycles):
+    """
+    ADC 采样周期（sys_clk 周期数）合法化。
+
+    FPGA 侧有两条路径，下限不同：
+      legacy（IQ/MATCH，以及 RAW 的常规采样率）：硬件下限 54
+          状态机转换+读数约 51 拍，54 拍时 t_QUIET2 有 80ns 余量
+      turbo （RAW @ 高采样率）：下限 25，25 拍 = 500ns = 2.000 MSPS
+
+    因此这里只做「物理可实现」的下限 25 和 16bit 上限 65535，
+    具体走哪条路径由 FPGA 侧根据 数据模式 自动判定。
+    """
     cycles = int(cycles)
-    if cycles < 50:
-        cycles = 50
-    if cycles > 65535:
-        cycles = 65535
-    # 注: FPGA 硬件下限为 52 (50 51 会被钳到 52),
-    #     Python 侧保持 50 与历史行为一致, 实际生效值以 FPGA 为准
+    if cycles < MIN_ADC_SAMPLE_PERIOD_CYCLES:
+        cycles = MIN_ADC_SAMPLE_PERIOD_CYCLES
+    if cycles > MAX_ADC_SAMPLE_PERIOD_CYCLES:
+        cycles = MAX_ADC_SAMPLE_PERIOD_CYCLES
     return cycles
 
 
 def cycles_to_fs(cycles, sys_clk_hz=50_000_000):
     return int(round(sys_clk_hz / cycles))
+
+
+def fs_to_cycles(fs_hz, sys_clk_hz=50_000_000):
+    """采样率 -> 周期数，取最近的整数周期"""
+    return clamp_adc_sample_period_cycles(int(round(sys_clk_hz / float(fs_hz))))
 
 
 # ============================================================================
@@ -98,11 +112,24 @@ CAPTURE_TIME = 5.0    # 采集时长（秒）
 # ------------------------------------------------------------
 SYS_CLK_HZ = 50_000_000
 
-# 这里改成你想要的采样周期（单位：sys_clk 周期数）
-# 125 -> 400kS/s
-# 52  -> FPGA 实际上限约 961 kS/s (状态机转换+读数约需 51 周期)
-# 25  -> 目标 2MSPS，但 FPGA 会钳位到 52
-#65535 -> 762Hz
+# 采样周期下限/上限（sys_clk 周期数），与 FPGA 侧一致
+#   25   -> 2.000 MSPS（需 FPGA 走 turbo 路径，仅 RAW 模式支持）
+#   54   -> 925.9 kS/s（legacy 硬件下限）
+#   125  -> 400.0 kS/s（IQ/MATCH 的 DSP 链按此设计，勿改）
+#   200  -> 250.0 kS/s
+# 65535 ->   762.9 Hz
+MIN_ADC_SAMPLE_PERIOD_CYCLES = 25
+MAX_ADC_SAMPLE_PERIOD_CYCLES = 65535
+
+# 【核心开关】按数据模式自动选择采样周期
+#   True  : RAW 用 RAW_ADC_PERIOD_CYCLES，IQ/MATCH 用 125（保护 DSP 链）
+#   False : 全部使用下面的 ADC_SAMPLE_PERIOD_CYCLES_REQ 手动值
+USE_PER_MODE_ADC_PERIOD = True
+
+# RAW 模式采样周期：25 -> 2 MSPS（FPGA 自动切 turbo 路径）
+RAW_ADC_PERIOD_CYCLES = 25
+
+# 手动模式 / 关闭 USE_PER_MODE_ADC_PERIOD 时使用
 ADC_SAMPLE_PERIOD_CYCLES_REQ = 125
 ADC_SAMPLE_PERIOD_CYCLES = clamp_adc_sample_period_cycles(ADC_SAMPLE_PERIOD_CYCLES_REQ)
 
@@ -130,9 +157,16 @@ DSP_INPUT_SOURCE = "SIM"      # "SIM" uses FPGA echo simulator, "ADC" uses exter
 # ------------------------------------------------------------
 # 采样参数
 # ------------------------------------------------------------
+# RAW 模式的真实 ADC 采样率由 ADC_PERIOD_CYCLES 决定（可能是 2 MSPS），
+# 但 FS_ADC 在 MODE 确定之前就要用于下面的派生参数，
+# 所以这里先给一个占位值，真正的值在 "派生参数" 段按模式覆写。
 FS_ADC = cycles_to_fs(ADC_SAMPLE_PERIOD_CYCLES, SYS_CLK_HZ)
+
 IQ_DECIMATION = 4
-FS_COMPLEX = FS_ADC // IQ_DECIMATION
+# DSP 链（NCO/FIR/匹配滤波）的采样率是综合时固定的 400 kS/s，
+# 与当前是否走 RAW 提速无关，复数率恒为 100 kS/s。
+DSP_FS_ADC = 400_000
+FS_COMPLEX = DSP_FS_ADC // IQ_DECIMATION
 
 # ------------------------------------------------------------
 # UDP 参数
@@ -187,11 +221,30 @@ CMD_DSP_INPUT_SOURCE = b"\x5A\x5A\x04\x01"
 
 MODE = MODE.upper()
 
+# ------------------------------------------------------------
+# 按数据模式确定实际下发的采样周期
+#   IQ / MATCH 的 NCO / FIR / 匹配滤波 ROM 全部按 400 kS/s 硬设计，
+#   采样率必须是 125 周期，否则 DSP 链输出无意义（见协议文档 §4.3）。
+#   RAW 模式不走 DSP，可以自由提速到 2 MSPS。
+# ------------------------------------------------------------
+_LEGACY_DSP_PERIOD = 125
+
+if USE_PER_MODE_ADC_PERIOD:
+    ADC_PERIOD_CYCLES = (
+        clamp_adc_sample_period_cycles(RAW_ADC_PERIOD_CYCLES)
+        if MODE == "RAW" else _LEGACY_DSP_PERIOD
+    )
+else:
+    ADC_PERIOD_CYCLES = ADC_SAMPLE_PERIOD_CYCLES
+
+# 该模式是否走 FPGA 的 turbo 路径（与 eth_udp_loop.v 的 adc_turbo_active 一致）
+TURBO_PATH = (MODE == "RAW") and (ADC_PERIOD_CYCLES < 54)
+
 MODE_TABLE = {
     "RAW": {
         "start_cmd": CMD_RX_RAW,
         "header": b"\x5A\x5A",
-        "data_fs": FS_ADC,
+        "data_fs": cycles_to_fs(ADC_PERIOD_CYCLES, SYS_CLK_HZ),
         "samples_per_packet": 256,
         "complex": False,
         "packet_size": 1036,
@@ -218,6 +271,12 @@ if MODE not in MODE_TABLE:
     raise ValueError("MODE must be RAW, IQ or MATCH")
 
 CFG = MODE_TABLE[MODE]
+
+# 按当前模式覆写真实 ADC 采样率：
+#   RAW -> ADC_PERIOD_CYCLES（2 MSPS 时为 2_000_000）
+#   IQ/MATCH -> DSP 链固定 400 kS/s
+# 若不覆写，RAW 的 PRT 校验会按 400 kS/s 算，与 2 MSPS 的实际数据差 5 倍。
+FS_ADC = CFG["data_fs"] if MODE == "RAW" else DSP_FS_ADC
 
 
 # ============================================================================
@@ -461,8 +520,9 @@ def print_config():
     print(f"Data mode            : {MODE}")
     print(f"FPGA                 : {FPGA_IP}:{PORT}")
     print(f"SYS clock            : {SYS_CLK_HZ} Hz")
-    print(f"ADC req cycles       : {ADC_SAMPLE_PERIOD_CYCLES_REQ}")
-    print(f"ADC eff cycles       : {ADC_SAMPLE_PERIOD_CYCLES}")
+    print(f"ADC period cycles    : {ADC_PERIOD_CYCLES}"
+          f"  ({'per-mode' if USE_PER_MODE_ADC_PERIOD else 'manual'})")
+    print(f"ADC turbo path       : {'YES' if TURBO_PATH else 'no'}")
     print(f"ADC sample rate      : {FS_ADC} Sa/s")
     print(f"Complex sample rate  : {FS_COMPLEX} Sa/s")
     print(f"Capture time         : {CAPTURE_TIME:.3f} s")
@@ -520,7 +580,7 @@ def initialize_system():
     set_tx_waveform()
     time.sleep(0.05)
 
-    effective_cycles = set_adc_sample_period_cycles(ADC_SAMPLE_PERIOD_CYCLES)
+    effective_cycles = set_adc_sample_period_cycles(ADC_PERIOD_CYCLES)
     print(f"ADC sample period set : {effective_cycles} cycles")
     time.sleep(0.05)
 
